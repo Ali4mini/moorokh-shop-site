@@ -13,8 +13,24 @@ with sync_playwright() as p:
         page.on('pageerror', lambda error: errors.append(str(error)))
         page.on('requestfailed', lambda r: failures.append(r.url))
         page.on('response', lambda r: failures.append(f'{r.status} {r.url}') if r.status >= 400 else None)
-        page.on('request', lambda r: writes.append(r.url) if r.method != 'GET' or not r.url.startswith(url) else None)
+        page.on('request', lambda r: writes.append(r.url) if r.method != 'GET' or (not r.url.startswith(url) and not r.url.startswith('https://trustseal.enamad.ir/logo.aspx')) else None)
+        page.route(
+            'https://trustseal.enamad.ir/logo.aspx*',
+            lambda route: route.fulfill(
+                status=200,
+                content_type='image/svg+xml',
+                body='<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100"></svg>',
+            ),
+        )
         assert page.goto(url).ok
+        seal = page.locator('footer .enamad-seal')
+        expect(seal).to_be_visible()
+        expect(seal).to_have_attribute('href', 'https://trustseal.enamad.ir/?id=8964387&Code=eDHOFVwaQWMHtt8IEpACLApk0SW6bwis')
+        expect(seal).to_have_attribute('target', '_blank')
+        expect(seal).to_have_attribute('rel', 'noopener noreferrer')
+        expect(seal.locator('img')).to_have_attribute('alt', 'مشاهدهٔ نشان اعتماد الکترونیکی فروشگاه')
+        expect(seal.locator('img')).to_have_attribute('code', 'eDHOFVwaQWMHtt8IEpACLApk0SW6bwis')
+        assert page.locator('footer .enamad-seal img').evaluate('(img) => img.complete && img.naturalWidth > 0')
         expect(page.locator('#products article')).to_have_count(14)
         expect(page.locator('#products')).to_contain_text('کراتین نانو گلد مو')
         expect(page.locator('#products')).to_contain_text('استعلام قیمت')
