@@ -23,6 +23,64 @@ const products=[
 const byId=id=>products.find(p=>p.id===id);
 const productUrl=id=>`product.html?id=${encodeURIComponent(id)}`;
 const image=(p,alt='',attr='')=>`<img src="assets/products/${p.image}" alt="${alt||p.name}" ${attr}>`;
+
+// Optional server cart. Enabled by <meta name="shop-api" content="same"> (same
+// origin) or an explicit API origin; absent/off means the page stays fully local.
+const api=(()=>{
+  const meta=document.querySelector('meta[name="shop-api"]');
+  const value=((meta&&meta.content)||'').trim();
+  if(!value||value==='off')return null;
+  const root=value==='same'?'':value.replace(/\/+$/,'');
+  const csrf=()=>{const match=document.cookie.match(/(?:^|;\s*)csrftoken=([^;]*)/);return match?decodeURIComponent(match[1]):''};
+  const call=async(path,init)=>{
+    const method=(init&&init.method)||'GET';
+    const headers={Accept:'application/json'};
+    if(method!=='GET'){headers['Content-Type']='application/json';headers['X-CSRFToken']=csrf();}
+    const response=await fetch(root+path,{method,headers,credentials:'same-origin',body:init&&init.body});
+    if(!response.ok){const error=new Error('HTTP '+response.status);error.status=response.status;throw error;}
+    return response.json();
+  };
+  return {
+    get:()=>call('/api/cart/'),
+    add:(product,quantity)=>call('/api/cart/items/',{method:'POST',body:JSON.stringify({product,quantity})}),
+    set:(product,quantity)=>call('/api/cart/items/'+encodeURIComponent(product)+'/',{method:'PATCH',body:JSON.stringify({quantity})}),
+    remove:product=>call('/api/cart/items/'+encodeURIComponent(product)+'/',{method:'DELETE'}),
+    clear:()=>call('/api/cart/',{method:'DELETE'})
+  };
+})();
+let sync='local', queue=[], flushing=false;
+const setSync=state=>{sync=state;document.documentElement.dataset.cartSync=state;};
+setSync(api?'pending':'local');
+const syncLabel=()=>api&&sync!=='offline'?'روی سرور':'فقط در این مرورگر';
+function mirror(operation){if(!api||sync!=='server')return;queue.push(operation);flushMirror();}
+async function flushMirror(){
+  if(flushing||!api||!queue.length)return;
+  flushing=true;
+  const operation=queue.shift();
+  try{await operation();setSync('server');}catch{setSync('offline');}
+  flushing=false;
+  if(queue.length)flushMirror();
+  else if(cartRoot)renderCartPage();
+}
+function mirrorLine(id){
+  mirror(async()=>{
+    const line=cart.find(l=>l.id===id);
+    if(!line){try{await api.remove(id);}catch(error){if(error.status!==404)throw error;}return;}
+    try{await api.set(id,line.qty);}catch(error){if(error.status!==404&&error.status!==400)throw error;await api.add(id,line.qty);}
+  });
+}
+async function bootCart(){
+  if(!api)return;
+  try{
+    const snapshot=await api.get();
+    const restored=(snapshot.lines||[]).map(line=>({id:line.product_slug,qty:line.quantity})).filter(line=>byId(line.id)&&Number.isSafeInteger(line.qty)&&line.qty>0);
+    if(!cart.length&&restored.length){cart=restored;syncCart();}
+    setSync('server');
+    if(cart.length)cart.forEach(line=>mirrorLine(line.id));
+  }catch{setSync('offline');}
+  if(cartRoot)renderCartPage();
+}
+
 const load=(key,fallback)=>{try{return JSON.parse(localStorage.getItem('binux-demo:'+key))??fallback}catch{return fallback}};
 let cart=Array.isArray(load('cart',[]))?load('cart',[]).filter(l=>l&&byId(l.id)&&Number.isSafeInteger(l.qty)&&l.qty>0):[];
 let fav=new Set(Array.isArray(load('fav',[]))?load('fav',[]).filter(byId):[]);
@@ -264,7 +322,7 @@ function renderCartPage(){
     cartRoot.innerHTML=`<div class="empty cart-empty"><b>سبد خرید خالی است</b><p>کالاهای موردنظرتان را از محصولات به سبد اضافه کنید.</p><a class="primary" href="./#catalog">رفتن به محصولات</a></div>`;
     return;
   }
-  cartRoot.innerHTML=`<div class="cart-layout"><section class="cart-items" aria-label="کالاهای سبد خرید"><div class="cart-heading"><b>${num(cart.length)} محصول</b><span>${num(count)} کالا در سبد</span></div>${cart.map(line=>{const p=byId(line.id);return `<article class="cart-item"><a class="cart-product" href="${productUrl(p.id)}">${image(p,'','loading="lazy"')}<span>${p.name}</span></a><div class="cart-item-actions"><div class="cart-line-controls">${quantityControls(p,line.qty,'cart-qty')}<button type="button" class="remove-item" data-act="remove" data-id="${p.id}">حذف</button></div></div></article>`}).join('')}</section><aside class="cart-summary"><h3>خلاصه سبد خرید</h3><div class="summary-row"><span>تعداد محصولات</span><b>${num(cart.length)} محصول</b></div><div class="summary-row"><span>تعداد کالاها</span><b>${num(count)} عدد</b></div><div class="summary-row"><span>مبلغ نهایی</span><b>پس از مشخص‌شدن قیمت‌ها</b></div><a class="primary continue-shopping" href="./#catalog">ادامه خرید</a>${confirmingClear?`<div class="clear-confirm" role="alert"><p>همه کالاهای سبد خرید حذف شوند؟</p><div class="clear-confirm-actions"><button type="button" class="btn-danger" data-act="clear">خالی کردن سبد</button><button type="button" class="control" data-act="cancel-clear">انصراف</button></div></div>`:`<button type="button" class="clear-cart" data-act="confirm-clear">خالی کردن سبد</button>`}</aside></div>`;
+  cartRoot.innerHTML=`<div class="cart-layout"><section class="cart-items" aria-label="کالاهای سبد خرید"><div class="cart-heading"><b>${num(cart.length)} محصول</b><span>${num(count)} کالا در سبد</span></div>${cart.map(line=>{const p=byId(line.id);return `<article class="cart-item"><a class="cart-product" href="${productUrl(p.id)}">${image(p,'','loading="lazy"')}<span>${p.name}</span></a><div class="cart-item-actions"><div class="cart-line-controls">${quantityControls(p,line.qty,'cart-qty')}<button type="button" class="remove-item" data-act="remove" data-id="${p.id}">حذف</button></div></div></article>`}).join('')}</section><aside class="cart-summary"><h3>خلاصه سبد خرید</h3><div class="summary-row"><span>تعداد محصولات</span><b>${num(cart.length)} محصول</b></div><div class="summary-row"><span>تعداد کالاها</span><b>${num(count)} عدد</b></div><div class="summary-row"><span>مبلغ نهایی</span><b>پس از مشخص‌شدن قیمت‌ها</b></div><div class="summary-row"><span>محل ذخیره‌سازی</span><b>${syncLabel()}</b></div><a class="primary continue-shopping" href="./#catalog">ادامه خرید</a>${confirmingClear?`<div class="clear-confirm" role="alert"><p>همه کالاهای سبد خرید حذف شوند؟</p><div class="clear-confirm-actions"><button type="button" class="btn-danger" data-act="clear">خالی کردن سبد</button><button type="button" class="control" data-act="cancel-clear">انصراف</button></div></div>`:`<button type="button" class="clear-cart" data-act="confirm-clear">خالی کردن سبد</button>`}</aside></div>`;
 }
 
 /* ——— Dedicated Categories Page (categories.html) ——— */
@@ -303,6 +361,7 @@ function addToCart(id){
   if(line){if(line.qty<Number.MAX_SAFE_INTEGER)line.qty++;}
   else cart.push({id,qty:1});
   syncCart(true);
+  mirrorLine(id);
   notify(`${p.name} به سبد خرید اضافه شد`);
 }
 
@@ -312,11 +371,13 @@ function changeQuantity(id,delta){
   if(next<=0)cart=cart.filter(l=>l.id!==id);
   else if(Number.isSafeInteger(next))line.qty=next;
   syncCart(true);
+  mirrorLine(id);
 }
 
 function removeFromCart(id){
   cart=cart.filter(l=>l.id!==id);
   syncCart(true);
+  mirrorLine(id);
 }
 
 /* ——— Scroll Reveal Observer ——— */
@@ -396,7 +457,7 @@ document.addEventListener('click',e=>{
     }
     case 'confirm-clear':confirmingClear=true;renderCartPage();break;
     case 'cancel-clear':confirmingClear=false;renderCartPage();break;
-    case 'clear':cart=[];confirmingClear=false;syncCart(true);notify('سبد خرید خالی شد');break;
+    case 'clear':cart=[];confirmingClear=false;syncCart(true);mirror(()=>api.clear());notify('سبد خرید خالی شد');break;
   }
 });
 
@@ -423,3 +484,4 @@ if(isHome){
   renderCategoriesPage();
 }
 initReveal();
+bootCart();
